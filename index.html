@@ -135,7 +135,7 @@ table{border-collapse:collapse;width:100%}th,td{padding:7px;border-bottom:1px so
     <input id="gData" placeholder="Data repo, private (e.g. maris-data)">
     <input id="gBranch" placeholder="Branch (main)">
     <input id="gToken" type="password" placeholder="GitHub token (stays only in this browser)">
-    <div class="acts"><button class="btn" id="gSave">Save Settings</button><button class="btn x" id="gTest">Test</button><button class="btn g" id="gRestore">Sync now</button></div>
+    <div class="acts"><button class="btn" id="gSave">Save Settings</button><button class="btn x" id="gTest">Test</button><button class="btn g" id="gRestore">Sync now</button><button class="btn x" id="gLink">Copy phone setup link</button></div>
     <p class="sm" id="gStatus"></p>
   </div>
 </section>
@@ -333,6 +333,13 @@ async function billBlob(b){
 }
 let G={};try{G=JSON.parse(localStorage.getItem('maris_gh'))||{}}catch(e){}
 ['Owner','Repo','Data','Branch','Token'].forEach(k=>{const v={Owner:G.owner,Repo:G.repo,Data:G.dataRepo,Branch:G.branch,Token:G.token}[k];if(v)$('#g'+k).value=v});
+/* one-tap setup from a link: #cfg=<base64 settings>. The hash never goes to any server. */
+try{const m=location.hash.match(/^#cfg=(.+)$/);if(m){
+  const c=JSON.parse(decodeURIComponent(escape(atob(m[1].replace(/-/g,'+').replace(/_/g,'/')))));
+  if(c&&c.token&&c.owner){G=c;localStorage.setItem('maris_gh',JSON.stringify(G));
+    ['Owner','Repo','Data','Branch','Token'].forEach(k=>{const v={Owner:G.owner,Repo:G.repo,Data:G.dataRepo,Branch:G.branch,Token:G.token}[k];if(v)$('#g'+k).value=v});}
+  history.replaceState(null,'',location.pathname+location.search);
+}}catch(e){}
 const ghH=()=>({Authorization:'Bearer '+G.token,Accept:'application/vnd.github+json'});
 const gst=t=>{$('#gStatus').textContent=t};
 const toB64=blob=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result.split(',')[1]);f.readAsDataURL(blob)});
@@ -355,6 +362,13 @@ $('#gTest').onclick=async()=>{
     gst(!r.ok?'Failed: '+j.message+' (check owner, repo name and token access)':(j.permissions&&j.permissions.push===false?'Connected, but the token cannot write. Give it Contents: Read and write.':'Connected to '+G.owner+'/'+G.dataRepo+' ✔'))}catch(e){gst('Failed: '+e.message)}
 };
 $('#gRestore').onclick=()=>syncNow();
+$('#gLink').onclick=async()=>{
+  if(!cloudOn())return gst('Save the GitHub settings first.');
+  const b=btoa(unescape(encodeURIComponent(JSON.stringify(G)))).replace(/\+/g,'-').replace(/\//g,'_');
+  const url=location.origin+location.pathname+'#cfg='+b;
+  try{await navigator.clipboard.writeText(url);gst('Link copied. Open it once on your phone (send it to yourself on WhatsApp). It contains your token, so do not share it with anyone else, and delete the message afterwards.')}
+  catch(e){prompt('Copy this link and open it on your phone:',url)}
+};
 
 /* ===== shared cloud data: everything lives in <dataRepo>/data/state.json ===== */
 const SF='data/state.json',bk=b=>b.no+'|'+b.date;
