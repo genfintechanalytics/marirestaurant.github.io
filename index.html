@@ -132,10 +132,10 @@ table{border-collapse:collapse;width:100%}th,td{padding:7px;border-bottom:1px so
     <h2>GitHub Storage (bill links &amp; data backup)</h2>
     <input id="gOwner" placeholder="GitHub username (owner)">
     <input id="gRepo" placeholder="Bills repo, public (e.g. maris-restaurant)">
-    <input id="gData" placeholder="Data repo, private (optional, e.g. maris-data)">
+    <input id="gData" placeholder="Data repo, private (e.g. maris-data)">
     <input id="gBranch" placeholder="Branch (main)">
     <input id="gToken" type="password" placeholder="GitHub token (stays only in this browser)">
-    <div class="acts"><button class="btn" id="gSave">Save Settings</button><button class="btn x" id="gTest">Test</button><button class="btn g" id="gRestore">Restore bills from GitHub</button></div>
+    <div class="acts"><button class="btn" id="gSave">Save Settings</button><button class="btn x" id="gTest">Test</button><button class="btn g" id="gRestore">Sync now</button></div>
     <p class="sm" id="gStatus"></p>
   </div>
 </section>
@@ -178,7 +178,8 @@ S.menu=S.menu||defMenu; S.bills=S.bills||[]; S.next=S.next||1; S.nextItem=S.next
 if(!S.ver){S.menu.forEach(m=>{const n=m.name.toLowerCase();if(!m.plate&&(n==='idly'||n==='vada')){m.plate=n==='idly'?4:2;m.price=m.price/m.plate}});S.ver=2;}
 S.orders=S.orders||{1:blank(),2:blank()};
 let cur=1, filter='today';
-const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const persist=()=>{try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}};
+const save=()=>{S.updated=Date.now();persist();cloudChanged()};
 const rs=n=>'₹'+n;
 const EGG='<circle cx="46" cy="46" r="12" fill="#fff" stroke="#bbb"/><circle cx="46" cy="46" r="5" fill="#fcc419"/>';
 function svgIcon(name){
@@ -345,26 +346,85 @@ async function ghGet(repo,path){
   const r=await fetch(`https://api.github.com/repos/${G.owner}/${repo}/contents/${path}?ref=${G.branch||'main'}`,{headers:ghH()});
   if(r.status===404)return null;if(!r.ok)throw new Error((await r.json()).message||r.status);return r.json();
 }
-async function syncData(){
-  if(!(G.token&&G.owner&&G.dataRepo))return;
-  try{const old=await ghGet(G.dataRepo,'data/bills.json');
-    await ghPut(G.dataRepo,'data/bills.json',u64(JSON.stringify({bills:S.bills,next:S.next})),'Update bills',old&&old.sha);
-    gst('Data synced to GitHub at '+new Date().toLocaleTimeString())}catch(e){gst('Data sync failed: '+e.message)}
-}
 $('#gSave').onclick=()=>{
   G={owner:$('#gOwner').value.trim(),repo:$('#gRepo').value.trim(),dataRepo:$('#gData').value.trim(),branch:$('#gBranch').value.trim()||'main',token:$('#gToken').value.trim()};
-  try{localStorage.setItem('maris_gh',JSON.stringify(G))}catch(e){}gst('Settings saved.');
+  try{localStorage.setItem('maris_gh',JSON.stringify(G))}catch(e){}gst('Settings saved. Syncing...');syncNow();
 };
 $('#gTest').onclick=async()=>{
-  try{const r=await fetch(`https://api.github.com/repos/${G.owner}/${G.repo}`,{headers:ghH()});
-    gst(r.ok?'Connected to '+G.owner+'/'+G.repo+' ✔':'Failed: '+(await r.json()).message)}catch(e){gst('Failed: '+e.message)}
+  try{const r=await fetch(`https://api.github.com/repos/${G.owner}/${G.dataRepo}`,{headers:ghH(),cache:'no-store'});const j=await r.json();
+    gst(!r.ok?'Failed: '+j.message+' (check owner, repo name and token access)':(j.permissions&&j.permissions.push===false?'Connected, but the token cannot write. Give it Contents: Read and write.':'Connected to '+G.owner+'/'+G.dataRepo+' ✔'))}catch(e){gst('Failed: '+e.message)}
 };
-$('#gRestore').onclick=async()=>{
-  try{const f=await ghGet(G.dataRepo,'data/bills.json');if(!f)return gst('No saved data found in the data repo.');
-    const d=JSON.parse(decodeURIComponent(escape(atob(f.content.replace(/\n/g,'')))));
-    if(!confirm('Replace bills on this device with '+d.bills.length+' bills from GitHub?'))return;
-    S.bills=d.bills;S.next=d.next||d.bills.length+1;save();renderAll();gst('Restored '+d.bills.length+' bills.')}catch(e){gst('Restore failed: '+e.message)}
-};
+$('#gRestore').onclick=()=>syncNow();
+
+/* ===== shared cloud data: everything lives in <dataRepo>/data/state.json ===== */
+const SF='data/state.json',bk=b=>b.no+'|'+b.date;
+S.del=S.del||[];
+if(!S.updated&&(S.bills.length||S.orders[1].items.length||S.orders[2].items.length))S.updated=Date.now();
+const cloudOn=()=>!!(G.token&&G.owner&&G.dataRepo);
+const snap=()=>({updated:S.updated||0,menu:S.menu,nextItem:S.nextItem,ver:S.ver,orders:S.orders,bills:S.bills,next:S.next,del:S.del});
+let dirty=false,busy=false,pushT=null,needRender=false;
+const cloudMsg=(t,ok)=>{const c=$('#cloud');if(c){c.textContent=t;c.style.opacity=ok===false?1:.85}gst(t)};
+(()=>{const c=document.createElement('span');c.id='cloud';c.style.cssText='font-size:.8rem;margin-left:10px;opacity:.85;white-space:nowrap';$('header h1').after(c);if(!cloudOn())c.textContent='☁ not connected'})();
+async function remoteRead(){
+  const base=`https://api.github.com/repos/${G.owner}/${G.dataRepo}/contents/`,br='?ref='+encodeURIComponent(G.branch||'main')+'&t='+Date.now();
+  const r=await fetch(base+SF+br,{headers:Object.assign(ghH(),{Accept:'application/vnd.github.raw+json'}),cache:'no-store'});
+  if(r.status===404)return{sha:null,data:null};
+  if(!r.ok)throw new Error((await r.json().catch(()=>({}))).message||r.status);
+  const data=await r.json();
+  const l=await fetch(base+'data'+br,{headers:ghH(),cache:'no-store'});
+  let sha=null;if(l.ok){const f=(await l.json()).find(x=>x.name==='state.json');sha=f&&f.sha}
+  return{sha,data};
+}
+function mergeIn(R){
+  let changed=false;
+  const del=new Set((S.del||[]).concat(R.del||[]));
+  const all=new Map();
+  (R.bills||[]).concat(S.bills).forEach(b=>{const k=bk(b);if(!del.has(k)&&!all.has(k))all.set(k,b)});
+  let list=[...all.values()].sort((a,b)=>a.date<b.date?-1:1);
+  let next=Math.max(S.next||1,R.next||1,...list.map(b=>b.no+1),1);
+  const used=new Set();
+  list.forEach(b=>{if(used.has(b.no)){b.no=next++}used.add(b.no)});
+  if(JSON.stringify(list)!==JSON.stringify(S.bills))changed=true;
+  S.bills=list;S.next=next;S.del=[...del];
+  if((R.updated||0)>(S.updated||0)){
+    S.menu=R.menu||S.menu;S.nextItem=R.nextItem||S.nextItem;S.ver=R.ver||S.ver;S.orders=R.orders||S.orders;S.updated=R.updated;changed=true;
+  }
+  return changed;
+}
+function safeRender(){
+  const a=document.activeElement;
+  if(a&&/INPUT|TEXTAREA/.test(a.tagName)&&a.closest('main')){needRender=true;return}
+  renderAll();
+}
+document.addEventListener('focusout',()=>{if(needRender)setTimeout(()=>{const a=document.activeElement;if(!(a&&/INPUT|TEXTAREA/.test(a.tagName))){needRender=false;renderAll()}},50)});
+async function pushNow(){
+  if(!cloudOn()||busy)return;busy=true;dirty=false;cloudMsg('☁ saving...');
+  try{
+    for(let t=0;;t++){
+      const rm=await remoteRead();if(rm.data)mergeIn(rm.data);
+      try{await ghPut(G.dataRepo,SF,u64(JSON.stringify(snap())),'Update data',rm.sha);break}
+      catch(e){if(t>=2||!/sha|match|conflict|409|422/i.test(e.message))throw e}
+    }
+    persist();safeRender();cloudMsg('☁ saved '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
+  }catch(e){dirty=true;cloudMsg('☁ not saved: '+e.message,false)}
+  busy=false;
+}
+async function pullNow(){
+  if(!cloudOn()||busy||dirty)return;busy=true;
+  try{
+    const rm=await remoteRead();
+    if(!rm.data){busy=false;return pushNow()}
+    if(mergeIn(rm.data)){persist();safeRender()}
+    cloudMsg('☁ up to date '+new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}));
+  }catch(e){cloudMsg('☁ offline: '+e.message,false)}
+  busy=false;
+}
+function cloudChanged(){if(!cloudOn())return;dirty=true;cloudMsg('☁ saving...');clearTimeout(pushT);pushT=setTimeout(pushNow,1200)}
+async function syncNow(){if(!cloudOn())return gst('Fill in the GitHub settings first.');dirty=false;await pullNow();await pushNow()}
+setInterval(()=>{if(!document.hidden)pullNow()},10000);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)pullNow()});
+window.addEventListener('online',()=>{dirty?pushNow():pullNow()});
+setTimeout(pullNow,300);
 let curBlob=null,curBill=null;
 async function showBill(no){
   curBill=S.bills.find(x=>x.no===no);if(!curBill)return;
@@ -383,7 +443,7 @@ $('#mWA').onclick=async()=>{
     try{
       if(!b.url){const name='bills/'+b.no+'-'+Math.random().toString(36).slice(2,10)+'.png';
         await ghPut(G.repo,name,await toB64(curBlob),'Bill #'+b.no);
-        b.url=`https://raw.githubusercontent.com/${G.owner}/${G.repo}/${G.branch||'main'}/${name}`;save();syncData()}
+        b.url=`https://raw.githubusercontent.com/${G.owner}/${G.repo}/${G.branch||'main'}/${name}`;save()}
       const msg="Thank you for visiting Mari's Restaurant! 🙏\nYour bill #"+b.no+" ("+rs(b.total)+"):\n"+b.url+"\nVisit again!";
       const wa=(num.length>=11?'https://wa.me/'+num:'https://wa.me/')+'?text='+encodeURIComponent(msg);
       if(window.open(wa,'_blank'))$('#waHint').textContent='Bill saved to GitHub ✔ Press Send in WhatsApp.';
@@ -406,7 +466,7 @@ function finish(send){
   if(send&&waNumber(o.phone).length<11)return alert('Enter a valid 10-digit WhatsApp number');
   const b={no:S.next++,date:new Date().toISOString(),table:cur,name:o.name.trim(),phone:o.phone.trim(),
     items:o.items.map(i=>({name:i.name,price:i.price,qty:i.qty})),total:total(o)};
-  S.bills.push(b);S.orders[cur]=blank();save();syncData();
+  S.bills.push(b);S.orders[cur]=blank();save();
   if(send)sendWA(b.no);
   renderAll();
 }
@@ -434,10 +494,10 @@ function renderSales(){
   $('#custTbl').innerHTML=cs.length?`<table><tr><th>Name</th><th>Phone</th><th>Visits</th><th>Spent</th><th>Last visit</th></tr>`+
     cs.map(c=>`<tr><td>${esc(c.name||'-')}</td><td>${esc(c.phone)}</td><td>${c.v}</td><td>${rs(c.t)}</td><td>${fmt(c.last)}</td></tr>`).join('')+'</table>':'<p class="sm">No customer numbers saved yet.</p>';
 }
-window.delBill=no=>{if(confirm('Delete bill #'+no+'?')){S.bills=S.bills.filter(b=>b.no!==no);save();syncData();renderSales()}};
+window.delBill=no=>{if(confirm('Delete bill #'+no+'?')){const d=S.bills.find(b=>b.no===no);if(d)S.del.push(bk(d));S.bills=S.bills.filter(b=>b.no!==no);save();renderSales()}};
 $('#fToday').onclick=()=>{filter='today';renderSales()};
 $('#fAll').onclick=()=>{filter='all';renderSales()};
-$('#wipeBtn').onclick=()=>{if(confirm('Delete ALL bills and customer data? This cannot be undone.')){S.bills=[];S.next=1;save();renderSales()}};
+$('#wipeBtn').onclick=()=>{if(confirm('Delete ALL bills and customer data? This cannot be undone.')){S.bills.forEach(b=>S.del.push(bk(b)));S.bills=[];S.next=1;save();renderSales()}};
 $('#csvBtn').onclick=()=>{
   const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
   const rows=[['Bill','Date','Table','Customer','Phone','Items','Total']].concat(S.bills.map(b=>[b.no,new Date(b.date).toLocaleString('en-IN'),b.table,b.name,b.phone,b.items.map(i=>i.name+' x'+i.qty).join('; '),b.total]));
