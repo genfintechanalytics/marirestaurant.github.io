@@ -47,6 +47,25 @@ table{border-collapse:collapse;width:100%}th,td{padding:7px;border-bottom:1px so
 .thumb{display:flex;align-items:center;gap:10px}.thumb .ic{width:40px;height:40px;flex:none}
 .pq{display:flex;gap:4px;margin-top:6px}.pq button{flex:1;border:1px solid #e8590c;background:#fff;color:#d9480f;border-radius:6px;padding:6px 0;cursor:pointer;font-weight:600;font-size:.85rem}
 .pq button:hover{background:#ffe8cc}
+
+/* click effects */
+.item{position:relative;transition:transform .12s,background .15s,box-shadow .15s}
+.item:active{transform:scale(.95)}
+@keyframes added{0%{transform:scale(.94)}45%{transform:scale(1.05)}100%{transform:scale(1)}}
+@keyframes tick{0%{opacity:0;transform:scale(.3)}30%{opacity:1;transform:scale(1.15)}100%{opacity:0;transform:scale(1)}}
+.item.added{animation:added .35s ease;border-color:var(--g);box-shadow:0 0 0 3px #2b8a3e33}
+.item.added::after{content:'\2713';position:absolute;top:6px;right:8px;width:24px;height:24px;line-height:24px;border-radius:50%;background:var(--g);color:#fff;font-weight:700;text-align:center;animation:tick .8s ease forwards;pointer-events:none}
+@keyframes rowIn{0%{background:#ffd8a8;transform:translateX(-8px)}100%{background:transparent;transform:none}}
+.row.new{animation:rowIn .6s ease}
+@keyframes pop{40%{transform:scale(1.6);color:var(--o)}100%{transform:scale(1)}}
+.qty b.pop{display:inline-block;animation:pop .4s ease}
+@keyframes bump{40%{transform:scale(1.12);color:var(--g)}100%{transform:scale(1)}}
+.total{transform-origin:right center}.total.bump{animation:bump .4s ease}
+.fly{position:fixed;z-index:999;pointer-events:none;border-radius:50%;overflow:hidden;box-shadow:0 4px 14px #0004;background:#fff}
+.fly .ic{display:block;width:100%;height:100%}
+@keyframes rise{0%{opacity:0;transform:translate(-50%,0) scale(.6)}20%{opacity:1;transform:translate(-50%,-14px) scale(1.15)}100%{opacity:0;transform:translate(-50%,-52px) scale(1)}}
+.plus{position:fixed;z-index:1000;pointer-events:none;font-weight:800;font-size:1.4rem;color:var(--g);text-shadow:0 1px 0 #fff,0 0 6px #fff;animation:rise .8s ease-out forwards}
+@media(prefers-reduced-motion:reduce){.item.added,.row.new,.qty b.pop,.total.bump,.plus{animation:none}.item{transition:none}}
 </style>
 </head>
 <body>
@@ -221,23 +240,51 @@ const total=o=>o.items.reduce((s,i)=>s+i.price*i.qty,0);
 function plateCard(m){
   let b='';for(let q=1;q<m.plate;q++)b+=`<button onclick="addTo(${m.id},${q})">${q}</button>`;
   b+=`<button onclick="addTo(${m.id},${m.plate})">Plate</button>`;
-  return `<div class="item"><div onclick="addTo(${m.id})" style="cursor:pointer">${pic(m)}<b>${esc(m.name)}</b>${rs(m.price)} each</div><div class="pq">${b}</div></div>`;
+  return `<div class="item" data-id="${m.id}"><div onclick="addTo(${m.id})" style="cursor:pointer">${pic(m)}<b>${esc(m.name)}</b>${rs(m.price)} each</div><div class="pq">${b}</div></div>`;
 }
 function renderBilling(){
   $('#tblTabs').innerHTML=[1,2].map(t=>{const o=S.orders[t];const c=o.items.reduce((s,i)=>s+i.qty,0);
     return `<button class="${t===cur?'on':''}" onclick="pickTable(${t})">Table ${t}<br><span class="sm">${c?c+' items · '+rs(total(o)):'Free'}</span></button>`}).join('');
-  $('#menuGrid').innerHTML=S.menu.map(m=>`${m.plate?plateCard(m):`<button class="item" onclick="addTo(${m.id})">${pic(m)}<b>${esc(m.name)}</b>${rs(m.price)}</button>`}`).join('');
+  $('#menuGrid').innerHTML=S.menu.map(m=>`${m.plate?plateCard(m):`<button class="item" data-id="${m.id}" onclick="addTo(${m.id})">${pic(m)}<b>${esc(m.name)}</b>${rs(m.price)}</button>`}`).join('');
   const o=S.orders[cur];
   $('#ordTitle').textContent='Table '+cur+' Order';
-  $('#ordList').innerHTML=o.items.length?o.items.map((i,k)=>`<div class="row"><span>${esc(i.name)}<br><span class="sm">${rs(i.price)} each</span></span>
+  $('#ordList').innerHTML=o.items.length?o.items.map((i,k)=>`<div class="row" data-id="${i.id}"><span>${esc(i.name)}<br><span class="sm">${rs(i.price)} each</span></span>
     <span class="qty"><button onclick="chg(${k},-1)">−</button> <b>${i.qty}</b> <button onclick="chg(${k},1)">+</button></span><b>${rs(i.price*i.qty)}</b></div>`).join(''):'<p class="sm">No items yet. Tap an item to add.</p>';
   $('#ordTotal').textContent='Total: '+rs(total(o));
   $('#cName').value=o.name;$('#cPhone').value=o.phone;
 }
+
+/* click effects */
+let lastPt=null;
+document.addEventListener('pointerdown',e=>{lastPt={x:e.clientX,y:e.clientY,menu:!!(e.target.closest&&e.target.closest('#menuGrid'))}},true);
+const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
+function fx(id,q){
+  try{navigator.vibrate&&navigator.vibrate(12)}catch(e){}
+  const fromMenu=lastPt&&lastPt.menu;
+  const it=document.querySelector('#menuGrid .item[data-id="'+id+'"]');
+  const row=document.querySelector('#ordList .row[data-id="'+id+'"]');
+  if(it&&fromMenu)it.classList.add('added');
+  if(row){row.classList.add('new');const qb=row.querySelector('.qty b');if(qb)qb.classList.add('pop');}
+  const tot=$('#ordTotal');tot.classList.remove('bump');void tot.offsetWidth;tot.classList.add('bump');
+  if(calm||!lastPt)return;
+  const plus=document.createElement('div');plus.className='plus';plus.textContent='+'+q;
+  plus.style.left=lastPt.x+'px';plus.style.top=(lastPt.y-10)+'px';
+  document.body.appendChild(plus);setTimeout(()=>plus.remove(),900);
+  const ic=it&&it.querySelector('.ic'),tg=row||$('#ordList');
+  if(fromMenu&&ic&&tg&&tg.getBoundingClientRect){
+    const r=ic.getBoundingClientRect(),t=tg.getBoundingClientRect();
+    const f=document.createElement('div');f.className='fly';f.appendChild(ic.cloneNode(true));
+    f.style.left=r.left+'px';f.style.top=r.top+'px';f.style.width=r.width+'px';f.style.height=r.height+'px';
+    document.body.appendChild(f);
+    const dx=(t.left+t.width/2)-(r.left+r.width/2),dy=(t.top+t.height/2)-(r.top+r.height/2);
+    const a=f.animate([{transform:'translate(0,0) scale(1)',opacity:1},{transform:`translate(${dx}px,${dy}px) scale(.25)`,opacity:.35}],{duration:600,easing:'cubic-bezier(.4,0,.7,.4)'});
+    a.onfinish=()=>f.remove();setTimeout(()=>f.remove(),900);
+  }
+}
 window.pickTable=t=>{cur=t;renderBilling()};
 window.addTo=(id,q=1)=>{const m=S.menu.find(x=>x.id===id),o=S.orders[cur];
-  const f=o.items.find(i=>i.id===id);f?f.qty+=q:o.items.push({id,name:m.name,price:m.price,qty:q});save();renderBilling()};
-window.chg=(k,d)=>{const o=S.orders[cur];o.items[k].qty+=d;if(o.items[k].qty<=0)o.items.splice(k,1);save();renderBilling()};
+  const f=o.items.find(i=>i.id===id);f?f.qty+=q:o.items.push({id,name:m.name,price:m.price,qty:q});save();renderBilling();fx(id,q)};
+window.chg=(k,d)=>{const o=S.orders[cur],id=o.items[k].id;o.items[k].qty+=d;if(o.items[k].qty<=0)o.items.splice(k,1);save();renderBilling();if(d>0)fx(id,1)};
 $('#cName').oninput=e=>{S.orders[cur].name=e.target.value;save()};
 $('#cPhone').oninput=e=>{S.orders[cur].phone=e.target.value;save()};
 $('#clrBtn').onclick=()=>{if(confirm('Clear Table '+cur+'?')){S.orders[cur]=blank();save();renderBilling()}};
